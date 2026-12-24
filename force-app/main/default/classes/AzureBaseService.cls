@@ -5,21 +5,27 @@ public with sharing class AzureBaseService {
 
 }
 
-“Sales keeps closing deals as Won with a zero amount. A developer wrote this. Is it right?”
+//“When a lead is created, we send it to an outside scoring API and save the score. Here's the code.”
 
-trigger OpportunityTrigger on Opportunity (before update,before insert) {
-    if(Trigger.isBefore && (Trigger.isInsert || Trigger.isUpdate)) {
-       
-            for (Opportunity opp : Trigger.new) {
-                
-                Opportunity oldOpp = Trigger.oldMap.get(opp.Id);
-                if (oldOpp != null && oldOpp.StageName == 'Closed Won' && opp.StageName == 'Closed Won' && (opp.Amount == null || opp.Amount <= 0)) {
-                    opp.addError('Amount required');
-                }else if (oldOpp == null && opp.StageName == 'Closed Won' && (opp.Amount == null || opp.Amount <= 0)) {
-                    opp.addError('Amount required');
-                }
-            
-        }
+trigger LeadTrigger on Lead (before insert,after insert) {
+
+If(Trigger.isBefore && Trigger.isInsert) {
+    If(Trigger.new.size()>0){
+        LeadScoringService leadScoringService = new LeadScoringService(Trigger.new);
+        System.enqueueJob(leadScoringService);
+    }   
+}
+}
+//Controller behind a partner portal search
+//“Partner portal users search members by last name. Here's the Apex behind the component.”
+
+public class MemberController {
+    @AuraEnabled
+    public static List<Contact> getMembers(String lastName) {
+        String q = 'SELECT Id, Name, Birthdate, SSN__c FROM Contact '
+                 + 'WHERE LastName = \'' + lastName + '\''
+                 +'With USER_MODE'
+                 ;
+        return Database.query(q);
     }
-    
 }

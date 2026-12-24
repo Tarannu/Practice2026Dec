@@ -1,138 +1,314 @@
-global class LeadEngagementScoringBatch implements Database.Batchable<SObject>, Schedulable {
 
+global class LeadEngagementScoringBatch
+    implements Database.Batchable<SObject>, Schedulable {
+
+    // --------------------------------------------------
+    // 1. START: Retrieve Leads for scoring
+    // --------------------------------------------------
     global Database.QueryLocator start(Database.BatchableContext context) {
-        if (Test.isRunningTest()) {
-            return Database.getQueryLocator([
-                SELECT Id, LastName, Engagement_Status__c 
-                FROM Lead 
-                WHERE LastName LIKE '%Lead%'
-            ]);
-        } else {
-            return Database.getQueryLocator([
-                SELECT Id, Einstein_Lead_Score__c, Last_Activity_Date__c, Engagement_Status__c
-                FROM Lead
-                WHERE Status != 'Unqualified'
-                  AND Einstein_Lead_Score__c != null
-                  AND Last_Activity_Date__c != null
-            ]);
-        }
+
+        return Database.getQueryLocator([
+            SELECT Id
+            FROM Lead
+            WHERE Status != 'Unqualified'
+        ]);
     }
 
-    global void execute(Database.BatchableContext context, List<SObject> scope) {
-        List<Lead> leadList = (List<Lead>)scope;
+    // --------------------------------------------------
+    // 2. EXECUTE: Process Leads in bulk
+    // --------------------------------------------------
+    global void execute(
+        Database.BatchableContext context,
+        List<SObject> scope
+    ) {
+        Date today = Date.today();
+
         Set<Id> leadIds = new Set<Id>();
-        for (Lead l : leadList) {
-            leadIds.add(l.Id);
+
+        for (SObject record : scope) {
+            leadIds.add(record.Id);
         }
 
+        if (leadIds.isEmpty()) {
+            return;
+        }
+
+        // Retrieve Lead scoring information
         Map<Id, Lead> leads = new Map<Id, Lead>([
-            SELECT Id, LastName, Einstein_Lead_Score__c, Last_Activity_Date__c, Engagement_Status__c
-            FROM Lead WHERE Id IN :leadIds
+            SELECT Id,
+                   LastName,
+                   Einstein_Lead_Score__c,
+                   LastActivityDate,
+                   Engagement_Status__c
+            FROM Lead
+            WHERE Id IN :leadIds
         ]);
 
-        Map<Id, Opportunity> oppMap = new Map<Id, Opportunity>();
-        for (Opportunity o : [
-            SELECT Id, Lead__c, IqScore, StageName, IsClosed
+        // --------------------------------------------------
+        // 3. Retrieve highest Opportunity score per Lead
+        // --------------------------------------------------
+        Map<Id, Decimal> opportunityScoreMap =
+            new Map<Id, Decimal>();
+
+        for (Opportunity opp : [
+            SELECT Id, Lead__c, IqScore
             FROM Opportunity
-            WHERE Lead__c IN :leadIds AND IsClosed = false
+            WHERE Lead__c IN :leadIds
+              AND IsClosed = false
         ]) {
-            oppMap.put(o.Lead__c, o);
+            if (opp.IqScore == null) {
+                continue;
+            }
+
+            if (
+                !opportunityScoreMap.containsKey(opp.Lead__c) ||
+                opp.IqScore > opportunityScoreMap.get(opp.Lead__c)
+            ) {
+                opportunityScoreMap.put(
+                    opp.Lead__c,
+                    opp.IqScore
+                );
+            }
         }
 
-        // 🔥 Fetch Task counts and most recent completed activity
-        Map<Id, Date> latestActivityDateMap = new Map<Id, Date>();
-        Map<Id, Integer> taskCountMap = new Map<Id, Integer>();
-        AggregateResult[] taskAggs = [
-            SELECT WhoId, COUNT(Id) totalTasks, MAX(ActivityDate) latestDate
+        // --------------------------------------------------
+        // 4. Count ALL completed Tasks per Lead
+        // --------------------------------------------------
+        Map<Id, Integer> taskCountMap =
+            new Map<Id, Integer>();
+
+        AggregateResult[] taskCounts = [
+            SELECT WhoId, COUNT(Id) totalTasks
             FROM Task
-            WHERE Status = 'Completed' AND WhoId IN :leadIds
+            WHERE Status = 'Completed'
+              AND WhoId IN :leadIds
             GROUP BY WhoId
         ];
-        for (AggregateResult ar : taskAggs) {
-            Id leadId = (Id)ar.get('WhoId');
-            taskCountMap.put(leadId, (Integer)ar.get('totalTasks'));
-            latestActivityDateMap.put(leadId, (Date)ar.get('latestDate'));
+
+        for (AggregateResult result : taskCounts) {
+            Id leadId = (Id) result.get('WhoId');
+
+            taskCountMap.put(
+                leadId,
+                (Integer) result.get('totalTasks')
+            );
         }
 
-        List<Lead> toUpdate = new List<Lead>();
-        for (Lead l : leads.values()) {
-            Opportunity o = oppMap.get(l.Id);
+        // --------------------------------------------------
+        // 5. Find latest completed Task date that is not future
+        // --------------------------------------------------
+        Map<Id, Date> latestActivityDateMap =
+            new Map<Id, Date>();
 
-            // 🔥 Adjust activity date if it's in the future
-            Date activityDate = l.Last_Activity_Date__c;
-            if (activityDate != null && activityDate > Date.today()) {
-                if (latestActivityDateMap.containsKey(l.Id)) {
-                    activityDate = latestActivityDateMap.get(l.Id);
+        AggregateResult[] latestActivities = [
+            SELECT WhoId, MAX(ActivityDate) latestDate
+            FROM Task
+            WHERE Status = 'Completed'
+              AND WhoId IN :leadIds
+              AND ActivityDate <= :today
+            GROUP BY WhoId
+        ];
+
+        for (AggregateResult result : latestActivities) {
+            Id leadId = (Id) result.get('WhoId');
+
+            latestActivityDateMap.put(
+                leadId,
+                (Date) result.get('latestDate')
+            );
+        }
+
+        // --------------------------------------------------
+        // 6. Calculate engagement status
+        // --------------------------------------------------
+        List<Lead> leadsToUpdate = new List<Lead>();
+
+        for (Lead leadRecord : leads.values()) {
+
+            Decimal opportunityScore =
+                opportunityScoreMap.get(leadRecord.Id);
+
+            Integer completedTaskCount =
+                taskCountMap.containsKey(leadRecord.Id)
+                ? taskCountMap.get(leadRecord.Id)
+                : 0;
+
+            // Use Salesforce standard LastActivityDate
+            Date activityDate = leadRecord.LastActivityDate;
+
+            // Fall back to latest completed Task when
+            // LastActivityDate is missing or future-dated.
+            if (
+                activityDate == null ||
+                activityDate > today
+            ) {
+                if (
+                    latestActivityDateMap.containsKey(
+                        leadRecord.Id
+                    )
+                ) {
+                    activityDate =
+                        latestActivityDateMap.get(
+                            leadRecord.Id
+                        );
                 }
             }
 
-            Integer taskCount = taskCountMap.containsKey(l.Id) ? taskCountMap.get(l.Id) : 0;
-            String newStatus = determineEngagementStatus(l, o, activityDate, taskCount);
+            String newStatus = determineEngagementStatus(
+                leadRecord.Einstein_Lead_Score__c,
+                opportunityScore,
+                activityDate,
+                completedTaskCount,
+                today
+            );
 
-            if (newStatus != null && newStatus != l.Engagement_Status__c) {
-                toUpdate.add(new Lead(Id = l.Id, Engagement_Status__c = newStatus));
+            // Sparse update: only update Engagement Status
+            if (
+                newStatus != null &&
+                newStatus != leadRecord.Engagement_Status__c
+            ) {
+                leadsToUpdate.add(
+                    new Lead(
+                        Id = leadRecord.Id,
+                        Engagement_Status__c = newStatus
+                    )
+                );
             }
         }
 
-        if (!toUpdate.isEmpty()) {
-            List<String> errorLogs = new List<String>();
-            Database.SaveResult[] results = Database.update(toUpdate, false);
+        // --------------------------------------------------
+        // 7. Partial DML update and error handling
+        // --------------------------------------------------
+        if (!leadsToUpdate.isEmpty()) {
+
+            Database.SaveResult[] results =
+                Database.update(leadsToUpdate, false);
+
             for (Integer i = 0; i < results.size(); i++) {
-                if (!results[i].isSuccess()) {
-                    String errorMsg = 'Lead ' + toUpdate[i].Id + ' failed: ' + results[i].getErrors()[0].getMessage();
-                    errorLogs.add(errorMsg);
-                }
-            }
 
-            if (!errorLogs.isEmpty()) {
-                System.debug('--- Lead Engagement Batch Errors (' + errorLogs.size() + ') ---');
-                for (String msg : errorLogs) {
-                    System.debug(msg);
+                if (!results[i].isSuccess()) {
+
+                    for (
+                        Database.Error err :
+                        results[i].getErrors()
+                    ) {
+                        System.debug(
+                            LoggingLevel.ERROR,
+                            'Lead update failed. Lead Id: ' +
+                            leadsToUpdate[i].Id +
+                            ' | Error: ' +
+                            err.getMessage()
+                        );
+                    }
                 }
             }
         }
     }
 
-    // 🔥 Updated method to receive adjusted activity date and activity count
-    private String determineEngagementStatus(Lead l, Opportunity o, Date activityDate, Integer taskCount) {
-        if (Test.isRunningTest()) {
-            if (l.LastName.contains('Engaged')) return 'Engaged';
-            if (l.LastName.contains('At Risk')) return 'At-Risk';
-            if (l.LastName.contains('Dormant')) return 'Dormant';
-        }
+    // --------------------------------------------------
+    // 8. ENGAGEMENT SCORING LOGIC
+    // --------------------------------------------------
+    @TestVisible
+    private static String determineEngagementStatus(
+        Decimal leadScore,
+        Decimal opportunityScore,
+        Date activityDate,
+        Integer taskCount,
+        Date today
+    ) {
 
         Integer score = 0;
+        Integer daysSinceActivity = null;
 
-        // 🔥 1. Recent Activity Date
-        if (activityDate != null) {
-            Integer daysSince = Date.today().daysBetween(activityDate);
-            if (daysSince <= 30) score += 50;
-            else if (daysSince <= 60) score += 25;
+        Boolean isRecentActivity = false;
+
+        // 1. Activity recency
+        // Future dates cannot receive recency points.
+        if (
+            activityDate != null &&
+            activityDate <= today
+        ) {
+            daysSinceActivity =
+                activityDate.daysBetween(today);
+
+            if (daysSinceActivity <= 30) {
+                score += 50;
+            }
+            else if (daysSinceActivity <= 60) {
+                score += 25;
+            }
+
+            // Mandatory condition for Engaged status
+            if (daysSinceActivity <= 60) {
+                isRecentActivity = true;
+            }
         }
 
         // 2. Einstein Lead Score
-        Decimal leadScore = l.Einstein_Lead_Score__c;
-        if (leadScore >= 70) score += 40;
-        else if (leadScore >= 40) score += 20;
+        if (leadScore != null) {
 
-        // 3. Opportunity Score
-        Decimal iqScore = o != null ? o.IqScore : null;
-        if (iqScore != null && iqScore > 50) score += 20;
-        else if (iqScore != null && iqScore >= 30) score += 10;
+            if (leadScore >= 70) {
+                score += 40;
+            }
+            else if (leadScore >= 40) {
+                score += 20;
+            }
+        }
 
-        // 🔥 4. Threshold-based scoring for activity count
-        if (taskCount >= 5) score += 30;
-        else if (taskCount >= 2) score += 15;
+        // 3. Open Opportunity IQ Score
+        // No Opportunity means no additional points,
+        // not a penalty.
+        if (opportunityScore != null) {
 
-        // Final categorization
-        if (score >= 90) return 'Engaged';
-        if (score >= 50) return 'At-Risk';
+            if (opportunityScore > 50) {
+                score += 20;
+            }
+            else if (opportunityScore >= 30) {
+                score += 10;
+            }
+        }
+
+        // 4. Completed Task count
+        // Count is independent of Task activity date.
+        if (taskCount != null) {
+
+            if (taskCount >= 5) {
+                score += 30;
+            }
+            else if (taskCount >= 2) {
+                score += 15;
+            }
+        }
+
+        // 5. Final classification
+        if (score >= 90 && isRecentActivity) {
+            return 'Engaged';
+        }
+
+        if (score >= 50) {
+            return 'At-Risk';
+        }
+
         return 'Dormant';
     }
 
-    global void finish(Database.BatchableContext context) {}
+    // --------------------------------------------------
+    // 9. FINISH
+    // --------------------------------------------------
+    global void finish(Database.BatchableContext context) {
+        System.debug(
+            'Lead Engagement Scoring Batch completed.'
+        );
+    }
 
+    // --------------------------------------------------
+    // 10. SCHEDULABLE EXECUTION
+    // --------------------------------------------------
     global void execute(SchedulableContext sc) {
-        Database.executeBatch(new LeadEngagementScoringBatch(), 200);
+
+        Database.executeBatch(
+            new LeadEngagementScoringBatch(),
+            200
+        );
     }
 }
