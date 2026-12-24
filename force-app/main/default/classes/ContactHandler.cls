@@ -22,13 +22,11 @@ public without sharing class ContactHandler {
                   }
                }
             }
-           }
-
-           
-           List<Account> accountsToUpdate = new List<Account>();
-           List<AggregateResult> aggregateResults = [SELECT AccountId,COUNT(ID) total_cons
-                                                    FROM Contact
-                                                    WHERE AccountId IN :accountIds Group By AccountId];
+                      
+        List<Account> accountsToUpdate = new List<Account>();
+        List<AggregateResult> aggregateResults = [SELECT AccountId,COUNT(ID) total_cons
+                                                FROM Contact
+                                                WHERE AccountId IN :accountIds Group By AccountId];
         Map<Id,Integer> accMap = new Map<Id,Integer>();
            for(AggregateResult ar : aggregateResults){
                
@@ -42,11 +40,7 @@ public without sharing class ContactHandler {
                }
                Account a = new Account();
                a.Id = accId;
-               if(accMap.containsKey(accId)){
-                   a.Number_of_Contacts__c = accMap.get(accId);
-               }else{
-                   a.Number_of_Contacts__c = 0;
-               }
+               a.Number_of_Contacts__c = accMap.containsKey(accId) ? accMap.get(accId) : 0;
                accountsToUpdate.add(a);
            }
            if(!accountsToUpdate.isEmpty()){
@@ -54,4 +48,6 @@ public without sharing class ContactHandler {
            }
 
     }
+
+}
     
