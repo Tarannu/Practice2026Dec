@@ -26,13 +26,28 @@ public without sharing class ContactHandler {
 
            
            List<Account> accountsToUpdate = new List<Account>();
-           List<AggregateResult> aggregateResults = [SELECT Id,AccountId,COUNT(ID) total_cons
-                                                    FROM Contacts
-                                                    WHERE Id IN :accountIds Group By AccountId];
-
+           List<AggregateResult> aggregateResults = [SELECT AccountId,COUNT(ID) total_cons
+                                                    FROM Contact
+                                                    WHERE AccountId IN :accountIds Group By AccountId];
+        Map<Id,Integer> accMap = new Map<Id,Integer>();
            for(AggregateResult ar : aggregateResults){
-               Account acc = new Account(Id = (Id) ar.get('AccountId'), Number_of_Contacts__c = (Integer)ar.get('total_cons'));
-               accountsToUpdate.add(acc);
+               
+               accMap.put((Id) ar.get('AccountId'), (Integer) ar.get('total_cons'));
+               
+           }
+
+           for(Id accId : accountIds){
+                if(accId == null){
+                   continue;
+               }
+               Account a = new Account();
+               a.Id = accId;
+               if(accMap.containsKey(accId)){
+                   a.Number_of_Contacts__c = accMap.get(accId);
+               }else{
+                   a.Number_of_Contacts__c = 0;
+               }
+               accountsToUpdate.add(a);
            }
            if(!accountsToUpdate.isEmpty()){
                update accountsToUpdate;
