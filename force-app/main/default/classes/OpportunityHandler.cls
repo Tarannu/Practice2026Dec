@@ -16,11 +16,11 @@ public with sharing class OpportunityHandler {
                 oppsToUpdate.add(opp);
             }
         }
-        
+
     }
 
     public statc  void handleDelete(Map<Id, Opportunity> oldMap) {
-        
+
         if(oldMap == null) {
             return;
         }
@@ -32,9 +32,9 @@ public with sharing class OpportunityHandler {
     }
 
     public static void handleOpportunityRevenueRollup(List<Opportunity> newOpps, Map<Id, Opportunity> oldMap) {
-        
+
         Set<Id> accountIds = new Set<Id>();
-        //Total_Closed_Won_Revenue__c on Account — the sum of Amount for all Closed Won 
+        //Total_Closed_Won_Revenue__c on Account — the sum of Amount for all Closed Won
         //delete
         if(oldMap != null) {
             for(Opportunity opp : oldMap.values()) {
@@ -45,12 +45,12 @@ public with sharing class OpportunityHandler {
         }
         if(newOpps != null) {
             for(Opportunity opp : newOpps) {
-            if(!accountIds.contains(opp.AccountId)) {
-                accountIds.add(opp.AccountId);
+                if(!accountIds.contains(opp.AccountId)) {
+                    accountIds.add(opp.AccountId);
+                }
             }
         }
-        }
-        
+
         accountIds.remove(null);
         Map<Id, Decimal> accountRevenueMap = new Map<Id, Decimal>();
 
@@ -65,10 +65,10 @@ public with sharing class OpportunityHandler {
         for(Account acc : [SELECT Id, Total_Closed_Won_Revenue__c FROM Account WHERE Id IN :accountIds]){
             currentAccountRevenueMap.put(acc.Id, acc.Total_Closed_Won_Revenue__c);
         }
-          
+
         List<Account> accountsToUpdate = new List<Account>();
         for(Id accountId : accountIds){
-            
+
             if(currentAccountRevenueMap.containsKey(accountId) && accountRevenueMap.containsKey(accountId) && currentAccountRevenueMap.get(accountId) == accountRevenueMap.get(accountId)){
                 continue;
             }
@@ -76,11 +76,29 @@ public with sharing class OpportunityHandler {
             Account acc = new Account(Id = accountId);
             acc.Total_Closed_Won_Revenue__c = accountRevenueMap.containsKey(accountId) ? accountRevenueMap.get(accountId) : 0;
             accountsToUpdate.add(acc);
-        
+
         }
-        
+
         if(!accountsToUpdate.isEmpty()){
             update accountsToUpdate;
         }
     }
-}
+
+    public static void handleOpportunityUndelete(List<Opportunity> newOpps) {
+        List<Opportunity> oppsToUpdate = new List<Opportunity>();
+        for (Opportunity o: newOpps){
+            if(o.stageName == "Closed Won" || o.stageName =="Closed Lost")
+            { 
+                Opportunity opp = new Opportunity(Id = o.Id);
+                opp.StageName = 'Prospecting';
+                opp.CloseDate = Date.today().addDays(30);
+                oppsToUpdate .add(opp);
+            }
+
+        }
+
+        If(!oppToUpdate.isEmpty()){
+                Update oppsToUpdate;
+
+            }
+    }
