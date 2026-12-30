@@ -29,4 +29,14 @@ public with sharing class AccountHadler {
             update contactsToUpdate;
         }
     }
+    public static List<AggregateResult> getHighContactAccounts(){
+
+        List<AggregateResult> aggregateResults = [SELECT AccountId,COUNT(ID) count total_cons
+            FROM Contact
+            GROUP By AccountId
+            HAVING COUNT(ID) > 2];
+        return aggregateResults;
+
+    }
+
 }
